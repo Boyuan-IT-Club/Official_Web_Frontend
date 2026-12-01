@@ -30,7 +30,7 @@ export interface User {
   // 留着这个字段会让人以为响应里还有它
   phone: null | string;
   role: string;
-  status: boolean;   // True = 正常，False = 冻结
+  status: 0 | 1 | boolean;   // 官网 API 返回 0（冻结）或 1（正常）
   userId: number;
   username: string;
   [property: string]: any;
@@ -44,6 +44,7 @@ interface RoleOption {
 
 interface UserTableProps {
   users: User[];
+  currentUserId: number | null;
   loading: boolean;
   roleOptions: RoleOption[];
   selectedRows: User[];
@@ -63,7 +64,7 @@ interface UserTableProps {
 // ─── 组件 ────────────────────────────────────────────────────────────────────
 
 const UserTable: React.FC<UserTableProps> = ({
-  users, loading, roleOptions,
+  users, currentUserId, loading, roleOptions,
   selectedRows, onSelectionChange,
   onView, refreshUsers, pagination,
   canManage = true,
@@ -176,7 +177,7 @@ const UserTable: React.FC<UserTableProps> = ({
 
   /** 冻结 / 解冻 */
   const handleToggleFreeze = (user: User) => {
-    const isFrozen = user.status === false;
+    const isFrozen = !user.status;
     confirm({
       title: isFrozen ? '确认解冻该用户？' : '确认冻结该用户？',
       icon: <ExclamationCircleOutlined />,
@@ -238,7 +239,7 @@ const UserTable: React.FC<UserTableProps> = ({
           <div style={{ marginLeft: 12 }}>
             <div style={{ fontWeight: 500, display: 'flex', alignItems: 'center' }}>
               {text || record.username || '未知昵称'}
-              {record.status === false && (
+              {!record.status && (
                 <Tooltip title="账户已冻结">
                   <LockOutlined style={{ color: '#ff4d4f', marginLeft: 4, fontSize: 12 }} />
                 </Tooltip>
@@ -266,7 +267,7 @@ const UserTable: React.FC<UserTableProps> = ({
       title: '状态',
       dataIndex: 'status',
       key: 'status',
-      render: (status: boolean) => (
+      render: (status: User['status']) => (
         <Tag color={status ? 'green' : 'red'}>{status ? '正常' : '冻结'}</Tag>
       ),
     },
@@ -322,8 +323,10 @@ const UserTable: React.FC<UserTableProps> = ({
                 },
                 {
                   key: 'freeze',
-                  icon: record.status === false ? <UnlockOutlined /> : <LockOutlined />,
-                  label: record.status === false ? '解冻账户' : '冻结账户',
+                  icon: record.status ? <LockOutlined /> : <UnlockOutlined />,
+                  label: record.status ? '冻结账户' : '解冻账户',
+                  disabled: Boolean(record.status) && (currentUserId === null || record.userId === currentUserId),
+                  title: record.status && record.userId === currentUserId ? '不能冻结自己的账号' : undefined,
                 },
                 { type: 'divider' },
                 {
@@ -341,7 +344,7 @@ const UserTable: React.FC<UserTableProps> = ({
               },
             }}
           >
-            <Button type="text" icon={<MoreOutlined />} size="small" />
+            <Button type="text" aria-label="更多操作" icon={<MoreOutlined />} size="small" />
           </Dropdown>}
         </Space>
       ),

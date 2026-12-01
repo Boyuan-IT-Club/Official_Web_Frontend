@@ -1,5 +1,7 @@
 // src/pages/Management/index.tsx
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useSelector } from 'react-redux';
+import type { RootState } from '@/store';
 import PageHint from '@/components/PageHint';
 import { Row, Col, Card, Tabs, message, Drawer, Descriptions, Tag, Avatar, Segmented, Typography } from 'antd';
 import {
@@ -25,7 +27,7 @@ import {
 } from '@/api/manage/userApis';
 
 import { getToken } from '@/utils';
-import { hasPermission, hasAnyPermission } from '@/utils/jwt';
+import { hasPermission, hasAnyPermission, parseJwtPayload } from '@/utils/jwt';
 
 // ─── 类型 ─────────────────────────────────────────────────────────────────────
 
@@ -108,9 +110,13 @@ const Management: React.FC = () => {
   // V24 已把 admin:manage 从所有角色收回，重新登录后的新令牌里只有新码 ——
   // 只查旧码会让超管也看到「只读模式」（线上实际发生过）；
   // 只查新码则会误伤还没重新登录的旧令牌。阶段三清理时收敛为只查 user:manage。
-  const canManage = hasAnyPermission(getToken(), ['user:manage', 'admin:manage']);
+  const token = getToken();
+  const profileUserId = useSelector((state: RootState) => state.user.userInfo?.userId);
+  const signedUserId = token ? parseJwtPayload(token)?.userId : undefined;
+  const currentUserId = Number(signedUserId ?? profileUserId) || null;
+  const canManage = hasAnyPermission(token, ['user:manage', 'admin:manage']);
   // 角色管理的增删改查都要 role:assign,ADMIN 角色没有,不隐藏就是一个必然 403 的空 tab
-  const canAssignRole = hasPermission(getToken(), 'role:assign');
+  const canAssignRole = hasPermission(token, 'role:assign');
 
   const fetchUsers = useCallback(async (
     currentPage: number,
@@ -139,6 +145,9 @@ const Management: React.FC = () => {
       const data = res?.data;
       setUsers(data?.content ?? []);
       setTotal(data?.totalElements ?? 0);
+      if (typeof data?.frozenCount === 'number') {
+        setStats(previous => ({ ...previous, frozen: data.frozenCount }));
+      }
     } catch (e) {
       console.error(e);
       message.error('获取用户列表失败');
@@ -306,6 +315,7 @@ const Management: React.FC = () => {
                     selectedRowsCount={selectedRows.length}
                     selectedRows={selectedRows}
                     selectedRowIds={selectedRows.map((u) => u.userId)}
+                    currentUserId={currentUserId}
                     onClearSelection={() => setSelectedRows([])}
                     roleOptions={roleOptions}
                     refreshUsers={() => fetchUsers(page, pageSize, debouncedSearch, selectedStatus, selectedRole, debouncedDept, selectedGroup)}
@@ -313,6 +323,7 @@ const Management: React.FC = () => {
                   />
                   <UserTable
                     users={users}
+                    currentUserId={currentUserId}
                     loading={loading}
                     roleOptions={roleOptions}
                     selectedRows={selectedRows}
