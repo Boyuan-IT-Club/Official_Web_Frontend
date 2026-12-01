@@ -52,6 +52,7 @@ export interface ToolbarProps {
 
   // 批量操作
   selectedRowIds: number[];
+  currentUserId: number | null;
   selectedRowsCount: number;
   selectedRows: User[];         // 完整行数据，用于批量录取时过滤社员
   roleOptions: RoleOption[];
@@ -68,7 +69,7 @@ const Toolbar: React.FC<ToolbarProps> = ({
   selectedStatus, onStatusChange, statusOptions,
   selectedRole, onRoleChange,
   selectedDept, onDeptChange,
-  selectedRowIds, selectedRowsCount, selectedRows,
+  selectedRowIds, selectedRowsCount, selectedRows, currentUserId,
   roleOptions, onClearSelection, refreshUsers,
   canManage = true,
 }) => {
@@ -271,7 +272,11 @@ const Toolbar: React.FC<ToolbarProps> = ({
     { key: 'role',     icon: <TeamOutlined />,      label: '分配角色',   onClick: () => setRoleModalOpen(true) },
     { key: 'dept',     icon: <ApartmentOutlined />, label: '修改部门',   onClick: () => setDeptModalOpen(true) },
     { type: 'divider' },
-    { key: 'freeze',   icon: <LockOutlined />,      label: '冻结账户',   onClick: handleBatchFreeze },
+    {
+      key: 'freeze', icon: <LockOutlined />, label: '冻结账户', onClick: handleBatchFreeze,
+      disabled: currentUserId === null || selectedRowIds.includes(currentUserId),
+      title: currentUserId !== null && selectedRowIds.includes(currentUserId) ? '请先取消勾选自己的账号' : undefined,
+    },
     { key: 'unfreeze', icon: <UnlockOutlined />,    label: '解冻账户',   onClick: handleBatchUnfreeze },
     { type: 'divider' },
     {
