@@ -6,19 +6,45 @@ import axios, {
   AxiosError,
 } from "axios";
 import { getToken, removeToken } from "./token";
+import { buildUnifiedLoginUrl, exchangeSsoSession } from "./sso";
 
 /** 业务码：无权限/认证失败（常见为 400 + 2100，Token 可能仍有效） */
 export const AUTH_FAILED_CODE = 2100;
 
-/** 仅 HTTP 401 表示登录态失效，需要清 Token 并跳转登录 */
+/** 仅 HTTP 401 表示登录态失效，需要清 Token 并跳转统一登录 */
 const shouldForceLogout = (status?: number): boolean => status === 401;
 
-const redirectToLogin = (): void => {
-  removeToken();
-  const path = window.location.pathname;
-  if (!path.startsWith("/login")) {
-    window.location.href = "/login";
+let redirectingToLogin = false;
+
+const redirectToLogin = async (requestUrl?: string): Promise<void> => {
+  if (
+    requestUrl &&
+    (requestUrl.includes("/api/auth/login") ||
+      requestUrl.includes("/api/auth/session/exchange") ||
+      requestUrl.includes("/api/auth/logout"))
+  ) {
+    return;
   }
+  removeToken();
+  if (typeof window === "undefined") return;
+  const path = window.location.pathname;
+  if (path.startsWith("/login") || redirectingToLogin) return;
+
+  // 先尝试基于跨子域 SSO Cookie 静默换票一次，避免仅单端短期 JWT 失效就打断用户；
+  // 用 5 秒时间窗防止极端情况下换票成功但接口仍持续 401 造成无限刷新。
+  const RELOAD_GUARD_KEY = "sso-401-reloaded-at";
+  const lastReload = Number(sessionStorage.getItem(RELOAD_GUARD_KEY) || "0");
+  if (!Number.isFinite(lastReload) || Date.now() - lastReload > 5000) {
+    const recovered = await exchangeSsoSession();
+    if (recovered.ok) {
+      sessionStorage.setItem(RELOAD_GUARD_KEY, String(Date.now()));
+      window.location.reload();
+      return;
+    }
+  }
+
+  redirectingToLogin = true;
+  window.location.replace(buildUnifiedLoginUrl(window.location.href, { promptLogin: true }));
 };
 
 /**
@@ -82,6 +108,11 @@ const setupRequestInterceptor = (): void => {
         config.headers.Authorization = `Bearer ${token}`;
       }
 
+      // 认证相关请求携带跨子域 SSO Cookie（支持本地 localhost 跨端口联调与生产同源反代）
+      if (config.url && config.url.includes("/api/auth/")) {
+        config.withCredentials = true;
+      }
+
       // FormData 让浏览器自动处理 Content-Type
       if (config.data instanceof FormData && config.headers) {
         delete config.headers["Content-Type"];
@@ -110,7 +141,7 @@ const setupRequestInterceptor = (): void => {
       const bizCode = resData?.code ?? (resData?.data as any)?.code;
 
       if (shouldForceLogout(error.response?.status)) {
-        redirectToLogin();
+        void redirectToLogin(error.config?.url);
       }
 
       return Promise.reject({
