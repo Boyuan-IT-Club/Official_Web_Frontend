@@ -17,10 +17,11 @@ import { useAppDispatch } from '@/store/hooks';
 import { request } from '@/utils/request';
 import { formatWait, isRateLimited, rateLimitHint, retryAfterSeconds } from '@/utils/rateLimit';
 import { ecnuSuffixError, normalizeStudentAuthId, studentEmailError } from '@/utils/studentEmail';
+import { exchangeSsoSession, resolveSafeRedirect } from '@/utils/sso';
 
 const { Item } = Form;
 
-type AuthType = 'email-password' | 'email-code';
+type AuthType = 'email-password' | 'email-code' | 'username-password';
 
 type RootStateLike = {
   user: {
@@ -70,13 +71,60 @@ const AuthCard: FC = () => {
   const { loading, error } = useSelector((state: RootStateLike) => state.user);
 
   const [form] = Form.useForm<AnyAuthFormValues>();
-  const [authType, setAuthType] = useState<AuthType>('email-password');
+  const [authType, setAuthType] = useState<'email-password' | 'email-code'>('email-password');
   const [countdown, setCountdown] = useState<number>(0);
   const [showRegister, setShowRegister] = useState<boolean>(false);
   const [showForgot, setShowForgot] = useState<boolean>(false);
   const [localLoading, setLocalLoading] = useState<boolean>(false);
+  const [checkingSso, setCheckingSso] = useState<boolean>(false);
   /** 管理端与用户端的邮箱规则不同：前者有历史非学号账号，只能按后缀放行 */
   const isAdminMode = process.env.REACT_APP_MODE === 'admin';
+
+  // 解析统一的回跳目标：优先 ?redirect=...，其次旧版 location.state.from（保留 query 与 hash）
+  const readRawRedirect = (): string | null => {
+    const params = new URLSearchParams(location.search);
+    const fromQuery = params.get('redirect');
+    if (fromQuery) return fromQuery;
+    const stateFrom = (location.state as any)?.from;
+    if (stateFrom?.pathname) {
+      return `${stateFrom.pathname}${stateFrom.search || ''}${stateFrom.hash || ''}`;
+    }
+    return null;
+  };
+
+  const navigateAfterLogin = (): void => {
+    const raw = readRawRedirect();
+    const fallback = isAdminMode ? '/manage' : '/main/dashboard';
+    const target = resolveSafeRedirect(raw, fallback);
+    if (target.rejected) {
+      message.warning('返回地址无效或不受信任，已为您跳转至默认页面');
+    }
+    if (target.external) {
+      window.location.replace(target.url);
+    } else {
+      navigate(target.url, { replace: true });
+    }
+  };
+
+  // 已登录用户从其他服务跳转统一登录页时（未显式要求切换账号），静默检测 SSO 会话并直接回跳
+  useEffect(() => {
+    const params = new URLSearchParams(location.search);
+    if (params.get('prompt') === 'login') return;
+    let active = true;
+    setCheckingSso(true);
+    exchangeSsoSession().then((res) => {
+      if (!active) return;
+      if (res.ok && res.token) {
+        navigateAfterLogin();
+      } else {
+        setCheckingSso(false);
+      }
+    });
+    return () => {
+      active = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   // 被后端限流后的冷却秒数：>0 时禁掉提交，并在按钮上显示还要等多久
   const [cooldown, setCooldown] = useState<number>(0);
   // localLoading 是 state，同一轮事件循环里连着提交读到的还是旧值；
@@ -251,16 +299,19 @@ const AuthCard: FC = () => {
       setLocalLoading(true);
 
       if (!showRegister && !showForgot) {
-        // 登录逻辑
+        // 登录逻辑：统一登录页同时支持 11 位学号、校园邮箱与历史/开发组用户名
         const verifyValue =
           String(values[authType === 'email-password' ? 'password' : 'code'] ?? '');
+        const rawAuthId = readAuthId(values.auth_id);
+        const normalizedAuthId = normalizeStudentAuthId(rawAuthId);
+        const effectiveAuthType: AuthType =
+          authType === 'email-password' && !normalizedAuthId.includes('@')
+            ? 'username-password'
+            : authType;
 
         const loginData: LoginForm = {
-          auth_type: authType,
-          // 后端认的是完整邮箱；这里兜底补齐，不再依赖 blur 有没有发生
-          auth_id: isAdminMode
-            ? String(values.auth_id ?? '').trim()
-            : normalizeStudentAuthId(readAuthId(values.auth_id)),
+          auth_type: effectiveAuthType,
+          auth_id: normalizedAuthId,
           verify: verifyValue,
           password: authType === 'email-password' ? verifyValue : '',
           code: authType === 'email-code' ? verifyValue : undefined,
@@ -274,24 +325,8 @@ const AuthCard: FC = () => {
           if (token) {
             localStorage.setItem('token', String(token));
 
-            // 管理端构建：要求账号持有管理类权限（JWT permissionCodes），否则拒绝进入
-            if (process.env.REACT_APP_MODE === 'admin') {
-              const { hasConsoleAccess } = await import('@/utils/jwt');
-              if (!hasConsoleAccess(String(token))) {
-                localStorage.removeItem('token');
-                message.error('该账号没有管理权限，请使用管理员账号登录');
-                form.setFieldsValue({ password: '', code: '' });
-                return;
-              }
-              message.success('登录成功');
-              navigate('/manage', { replace: true });
-              return;
-            }
-
             message.success('登录成功');
-            const from =
-              (location.state as any)?.from?.pathname || '/main/dashboard';
-            navigate(from, { replace: true });
+            navigateAfterLogin();
           } else {
             throw new Error('登录成功但未获取到token');
           }
@@ -409,8 +444,8 @@ const AuthCard: FC = () => {
       return Promise.reject(new Error('请输入学号'));
     }
 
-    // 管理端存在非学号账号（如 admin），不做数字/长度校验
-    if (isAdminMode) {
+    // 统一登录页的密码登录支持历史非学号用户名（如 admin、开发组账号）
+    if (isAdminMode || (!showRegister && !showForgot && authType === 'email-password' && !raw.includes('@') && !/^\d+$/.test(raw))) {
       return Promise.resolve();
     }
 
@@ -438,6 +473,21 @@ const AuthCard: FC = () => {
       }, 0);
     }
   };
+
+  if (checkingSso) {
+    return (
+      <div className="auth-container">
+        <Card className="auth-card" style={{ textAlign: 'center', padding: '48px 24px' }}>
+          <div className="brand-title">
+            <h1>
+              Welcome To <span>BOYUAN</span>
+            </h1>
+          </div>
+          <p style={{ color: '#666', marginTop: 16 }}>正在同步登录状态...</p>
+        </Card>
+      </div>
+    );
+  }
 
   return (
     <div className="auth-container">
