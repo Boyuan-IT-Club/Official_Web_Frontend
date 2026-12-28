@@ -32,6 +32,7 @@ import {
 import { Outlet, useLocation, useNavigate } from "react-router-dom";
 import { useSelector } from "react-redux";
 import { fetchUserInfo, logout } from "@/store/modules/user";
+import { buildUnifiedLoginUrl, getUnifiedLoginOrigin } from "@/utils/sso";
 import { fetchUnhandledCount } from "@/api/feedback";
 import { useAppDispatch } from "@/store/hooks";
 import { getToken } from "@/utils";
@@ -225,8 +226,8 @@ const AdminLayout: React.FC = () => {
     try {
       await dispatch(logout() as any);
     } finally {
-      navigate("/login", { replace: true });
       message.success("已退出登录");
+      window.location.replace(buildUnifiedLoginUrl(`${window.location.origin}/manage`));
     }
   };
 
@@ -254,7 +255,7 @@ const AdminLayout: React.FC = () => {
       icon: <ExportOutlined />,
       label: "返回官网",
       onClick: () => {
-        window.location.href = "https://official.boyuan.club";
+        window.location.href = getUnifiedLoginOrigin();
       },
     },
     { type: "divider" as const },

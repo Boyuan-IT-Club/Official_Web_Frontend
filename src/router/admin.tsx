@@ -4,11 +4,41 @@ import React, { Suspense, lazy } from "react";
 import { Navigate, createBrowserRouter } from "react-router-dom";
 import { Spin } from "antd";
 
-import Login from "../pages/Login";
 import AdminLayout from "../pages/AdminLayout";
 import { AuthRoute } from "@/components/AuthRoute";
 import RouteErrorBoundary from "@/components/RouteErrorBoundary";
 import { AdminGuard } from "@/components/AdminGuard";
+import { buildUnifiedLoginUrl, exchangeSsoSession, resolveSafeRedirect } from "@/utils/sso";
+import { hasConsoleAccess } from "@/utils/jwt";
+
+/**
+ * 兼容旧管理端登录地址（admin.boyuan.club/login）：
+ * 自动承接并转入统一登录流程；若已有有效 SSO 会话则直接进入目标管理页。
+ */
+const AdminLegacyLoginRedirect: React.FC = () => {
+  React.useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const rawRedirect = params.get("redirect");
+    const safe = resolveSafeRedirect(rawRedirect, "/manage", window.location.origin);
+    const targetUrl = safe.external
+      ? safe.url
+      : `${window.location.origin}${safe.url}`;
+
+    exchangeSsoSession().then((res) => {
+      if (res.ok && res.token && hasConsoleAccess(res.token)) {
+        window.location.replace(targetUrl);
+      } else {
+        window.location.replace(buildUnifiedLoginUrl(targetUrl));
+      }
+    });
+  }, []);
+
+  return (
+    <div style={{ display: "flex", justifyContent: "center", alignItems: "center", height: "60vh" }}>
+      <Spin size="large" tip="正在跳转至统一登录..." />
+    </div>
+  );
+};
 
 // 管理页面全部懒加载
 const Management = lazy(() => import("@/pages/Management"));
@@ -97,7 +127,7 @@ const router = createBrowserRouter([
   },
   {
     path: "/login",
-    element: <Login />,
+    element: <AdminLegacyLoginRedirect />,
   },
   {
     path: "*",
